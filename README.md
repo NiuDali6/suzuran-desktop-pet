@@ -28,6 +28,16 @@
 
 如果你已取得便携包，将整个 ZIP 解压到自己有写入权限的目录，双击 `Start-Springbell.cmd` 即可启动。便携包含 Electron 运行时，适用于 Windows x64。右键铃兰可调整大小、切换配音语言、静音或退出。
 
+### v1.1.0 开机自启动
+
+右键菜单新增「开机自启动」，默认关闭。手动开启后，铃兰会在当前用户登录 Windows 时启动。再次点击即可关闭。移动便携版文件夹后，在新位置打开桌宠并重新开启，即可更新启动路径。
+
+已有 v1.0.0（工作进度气泡版）便携包时，可以使用 [v1.1.0 源码补丁](v1.1.0-autostart.patch) 更新。先退出桌宠，把补丁保存到解压后的 `Suzuran-Desktop-Pet` 文件夹，再在该文件夹中运行以下 Git 命令。运行后双击 `Start-Springbell.cmd` 打开新版。
+
+```powershell
+git apply --ignore-space-change v1.1.0-autostart.patch
+```
+
 ## 致谢
 
 项目在 [Closure-Codex](https://github.com/OndoP3901/Closure-Codex) 的桌宠联动基础上改作。角色「铃兰」、服装「春之颂」以及相关图像与配音来自《明日方舟》，相关权利归各权利人。本项目为非官方同人设计。
