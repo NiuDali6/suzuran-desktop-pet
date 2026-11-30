@@ -1,0 +1,183 @@
+--- a/index.html
++++ b/index.html
+@@ -69,4 +69,7 @@
+     </div>
+     <button id="chat" type="button">听铃兰说话</button>
++    <button id="auto-start" type="button" role="switch" aria-checked="false" disabled>
++      <span>开机自启动</span><span id="auto-start-status"></span>
++    </button>
+     <button id="quit" type="button">退出桌宠</button>
+   </section>
+--- a/main.cjs
++++ b/main.cjs
+@@ -8,6 +8,9 @@
+ const scheme = 'springbell-pet'
+ const origin = scheme + '://local'
++const appId = 'local.springbell.Companion'
+ const smoke = process.argv.includes('--smoke')
+ const smokeDpi = process.argv.find((arg) => /^--smoke-dpi=(1|1\.5)$/.test(arg))?.split('=')[1]
++const loginItemName = smoke ? appId + '.smoke.' + process.pid : appId
++const loginItem = { name: loginItemName, path: process.execPath, args: [__dirname] }
+ const profile = process.env.SPRINGBELL_PROFILE || path.join(__dirname, 'work', 'profile')
+ const configFile = path.join(profile, 'settings.json')
+@@ -18,5 +21,5 @@
+ 
+ app.setName('Springbell Companion')
+-app.setAppUserModelId('local.springbell.Companion')
++app.setAppUserModelId(appId)
+ app.setPath('userData', profile)
+ app.setPath('sessionData', path.join(profile, 'chromium'))
+@@ -53,4 +56,25 @@
+   fs.writeFileSync(temporary, JSON.stringify(settings) + '\n', 'utf8')
+   fs.renameSync(temporary, configFile)
++}
++
++function registeredLoginItem() {
++  // Electron compares the executable path. Multiple Electron apps can use that executable.
++  return app.getLoginItemSettings(loginItem).launchItems.find((entry) =>
++    entry.scope === 'user' && entry.name === loginItemName && entry.args.length === 1 &&
++    path.win32.normalize(entry.args[0]).toLowerCase() === __dirname.toLowerCase())
++}
++
++function autoStartSettings(enabled) {
++  if (process.platform !== 'win32') return { ok: false, enabled: null }
++  try {
++    if (typeof enabled === 'boolean') {
++      app.setLoginItemSettings({ ...loginItem, openAtLogin: enabled })
++    }
++    const entry = registeredLoginItem()
++    const active = entry?.enabled === true
++    return { ok: enabled === undefined || (enabled ? active : !entry), enabled: active }
++  } catch {
++    return { ok: false, enabled: null }
++  }
+ }
+ 
+@@ -173,5 +197,6 @@
+   ipcMain.handle('springbell:loaded', (event) => {
+     if (!trusted(event)) return null
+-    return { settings, scene: { ...frame, cue: null }, catalog: voiceCatalog, testMuted: smoke }
++    return { settings, autoStart: autoStartSettings().enabled,
++      scene: { ...frame, cue: null }, catalog: voiceCatalog, testMuted: smoke }
+   })
+ 
+@@ -206,4 +231,9 @@
+     if (linkedChanged) agentLinks.configure(settings)
+     return { ok: true, settings }
++  })
++
++  ipcMain.handle('springbell:auto-start', (event, enabled) => {
++    if (!trusted(event) || (enabled !== undefined && typeof enabled !== 'boolean')) return null
++    return autoStartSettings(enabled)
+   })
+ 
+@@ -239,5 +269,9 @@
+     }
+     const { runSmoke } = require('./tests/electron-smoke.cjs')
+-    await runSmoke(win, (point) => contents.send('springbell:pointer', point), publish, () => interactive)
++    try {
++      await runSmoke(win, (point) => contents.send('springbell:pointer', point), publish, () => interactive, loginItem)
++    } finally {
++      if (process.platform === 'win32') app.setLoginItemSettings({ ...loginItem, openAtLogin: false })
++    }
+     app.exit(0)
+   }
+--- a/package.json
++++ b/package.json
+@@ -2,5 +2,5 @@
+   "name": "springbell-companion",
+   "productName": "Springbell Companion",
+-  "version": "1.0.0",
++  "version": "1.1.0",
+   "private": true,
+   "main": "main.cjs"
+--- a/pet.css
++++ b/pet.css
+@@ -150,5 +150,5 @@
+ }
+ #controls button:hover, #controls button:focus-visible { background: #e1eef0; outline: none; }
+-[data-agent], #voice, #quit, #chat, .size-row {
++[data-agent], #voice, #auto-start, #quit, #chat, .size-row {
+   display: flex;
+   align-items: center;
+@@ -156,6 +156,9 @@
+   width: 100%;
+ }
+-[data-agent] span:last-child, #voice-status { color: #686970; font-size: 12px; }
+-[data-agent][aria-checked="true"] span:last-child, #voice[aria-checked="true"] #voice-status { color: #366171; }
++[data-agent] span:last-child, #voice-status, #auto-start-status { color: #686970; font-size: 12px; }
++[data-agent][aria-checked="true"] span:last-child,
++#voice[aria-checked="true"] #voice-status,
++#auto-start[aria-checked="true"] #auto-start-status { color: #366171; }
++#auto-start:disabled { cursor: default; }
+ .size-row { padding: 3px 8px; }
+ #sizes, #languages { display: flex; gap: 1px; }
+--- a/pet.js
++++ b/pet.js
+@@ -25,4 +25,5 @@
+ const byId = (id) => document.getElementById(id)
+ const art = byId('art')
++const autoStartButton = byId('auto-start')
+ const poses = new Map([...document.querySelectorAll('[data-pose]')].map((image) => [image.dataset.pose, image]))
+ const masks = new Map()
+@@ -43,4 +44,6 @@
+ let patchRequest = 0
+ let voiceText = ''
++let autoStart = null
++let autoStartPending = false
+ 
+ const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max))
+@@ -128,4 +131,27 @@
+     button.setAttribute('aria-pressed', String(Number(button.dataset.size) === preferences.size))
+   }
++  renderAutoStart()
++}
++
++function renderAutoStart() {
++  autoStartButton.disabled = autoStartPending || autoStart === null
++  autoStartButton.setAttribute('aria-checked', String(autoStart === true))
++  byId('auto-start-status').textContent = autoStart === null ? '不可用' : autoStart ? '已开启' : '已关闭'
++}
++
++async function updateAutoStart(enabled) {
++  if (autoStartPending) return
++  autoStartPending = true
++  renderAutoStart()
++  try {
++    const reply = await window.springbell.autoStart(enabled)
++    autoStart = reply?.enabled ?? null
++    if (enabled !== undefined && !reply?.ok) director.react('preferences')
++  } catch {
++    if (enabled !== undefined) director.react('preferences')
++  } finally {
++    autoStartPending = false
++    renderAutoStart()
++  }
+ }
+ 
+@@ -174,4 +200,5 @@
+   controls.style.top = top + 'px'
+   renderControls()
++  void updateAutoStart()
+ }
+ 
+@@ -273,4 +300,5 @@
+   const initial = await window.springbell.loaded()
+   preferences = initial.settings
++  autoStart = initial.autoStart
+   layout()
+   director = createPetDirector({
+@@ -323,4 +351,5 @@
+   }
+   byId('voice').addEventListener('click', () => void save({ voiceEnabled: !preferences.voiceEnabled }))
++  autoStartButton.addEventListener('click', () => void updateAutoStart(!autoStart))
+   for (const button of document.querySelectorAll('[data-language]')) {
+     button.addEventListener('click', () => void save({ voiceLanguage: button.dataset.language }))
+--- a/preload.cjs
++++ b/preload.cjs
+@@ -6,4 +6,5 @@
+   ready: () => ipcRenderer.send('springbell:ready'),
+   settings: (patch) => ipcRenderer.invoke('springbell:settings', patch),
++  autoStart: (enabled) => ipcRenderer.invoke('springbell:auto-start', enabled),
+   onScene: (callback) => ipcRenderer.on('springbell:scene', (_event, state) => callback(state)),
+   onPointer: (callback) => ipcRenderer.on('springbell:pointer', (_event, point) => callback(point)),
